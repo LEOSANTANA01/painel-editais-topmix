@@ -241,22 +241,34 @@ const FASES = {
 const ETAPAS = ["Publicado","Propostas","Disputa","Julgamento","Homologado"];
 const cacheFase = {};
 
-async function buscarFase(r){
+const espera = ms => new Promise(r => setTimeout(r, ms));
+
+async function buscarFase(r, tentativas = 3){
   if (!PUBLICADO) return null;
-  if (cacheFase[r.id]) return cacheFase[r.id];
-  try {
-    const url = `https://pncp.gov.br/api/consulta/v1/orgaos/${r.cnpj}/compras/${r.ano}/${r.seq}`;
-    const resp = await fetch(url);
-    if (!resp.ok) throw 0;
-    const d = await resp.json();
-    cacheFase[r.id] = {
-      situacao: d.situacaoCompraNome || "",
-      existe: d.existeResultado === true,
-      enc: (d.dataEncerramentoProposta || "").slice(0,10),
-      hom: d.valorTotalHomologado || 0
-    };
-    return cacheFase[r.id];
-  } catch(e) { cacheFase[r.id] = null; return null; }
+  if (cacheFase[r.id] !== undefined) return cacheFase[r.id];
+  const url = `https://pncp.gov.br/api/consulta/v1/orgaos/${r.cnpj}/compras/${r.ano}/${r.seq}`;
+  for (let t = 0; t < tentativas; t++){
+    try {
+      const resp = await fetch(url, {headers: {"Accept": "application/json"}});
+      if (resp.status === 429 || resp.status === 503){
+        await espera(1200 * (t + 1));            // PNCP limita: espera e tenta de novo
+        continue;
+      }
+      if (!resp.ok) throw 0;
+      const d = await resp.json();
+      cacheFase[r.id] = {
+        situacao: d.situacaoCompraNome || "",
+        existe: d.existeResultado === true,
+        enc: (d.dataEncerramentoProposta || "").slice(0,10),
+        hom: d.valorTotalHomologado || 0
+      };
+      return cacheFase[r.id];
+    } catch(e) {
+      await espera(800 * (t + 1));
+    }
+  }
+  cacheFase[r.id] = null;   // não conseguiu: mostra o estado da última coleta
+  return null;
 }
 
 function etapaAtual(r, fase){
@@ -270,7 +282,7 @@ function etapaAtual(r, fase){
 
 function badgeFase(r, fase){
   if (!PUBLICADO) return `<span class="fase f-divulgado" title="Abra pelo link publicado para consultar ao vivo">última coleta</span>`;
-  if (fase === null) return `<span class="fase f-load">não consultado</span>`;
+  if (fase === null) return `<span class="fase f-encerrado" title="O PNCP não respondeu (limite de requisições). Recarregue em alguns minutos.">indisponível</span>`;
   const d = fase && fase.situacao ? fase.situacao : "";
   let cls = "f-divulgado", txt = d || "—";
   if (fase && fase.existe) { cls = "f-homologado"; txt = "Com resultado"; }
@@ -412,9 +424,12 @@ async function renderSelecionados(){
     return;
   }
   const itens = ids.map(id => ROWS.find(r => r.id === id)).filter(Boolean);
-  // busca as fases ao vivo (em série, para não saturar o PNCP)
+  // busca as fases ao vivo, em série e com pausa, para não saturar o PNCP
   for (const r of itens){
-    if (!(r.id in cacheFase)) await buscarFase(r);
+    if (!(r.id in cacheFase)){
+      await buscarFase(r);
+      await espera(500);
+    }
   }
   const ordem = {4:0, 2:1, 3:2, 1:3};
   itens.sort((a,b) => {
