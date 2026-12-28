@@ -1,0 +1,100 @@
+name: Atualizar painel de editais
+
+# Atualização SOB DEMANDA: só roda quando alguém aperta o botão
+# no painel (ou pelo botão "Run workflow" na aba Actions).
+# NÃO há agendamento — a pesquisa nunca roda sozinha.
+
+on:
+  workflow_dispatch:
+    inputs:
+      ufs:
+        description: "Estados (separados por espaço). Vazio = todos os já coletados."
+        required: false
+        default: ""
+      dias:
+        description: "Janela em dias a partir de hoje"
+        required: false
+        default: "10"
+      novas:
+        description: "Incluir estados ainda não coletados (ex.: RJ SP)"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+jobs:
+  atualizar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Dependências
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq poppler-utils
+          pip install --quiet requests
+
+      - name: Coletar no PNCP
+        env:
+          UFS: ${{ inputs.ufs }}
+          DIAS: ${{ inputs.dias }}
+          NOVAS: ${{ inputs.novas }}
+        run: |
+          mkdir -p work/editais
+          # mantém o histórico entre execuções
+          if [ -f painel/historico.tar.gz ]; then
+            tar -xzf painel/historico.tar.gz
+          fi
+          LISTA="${UFS}"
+          if [ -z "$LISTA" ]; then
+            LISTA=$(ls work/editais/editais-*.json 2>/dev/null | sed 's/.*editais-//;s/\.json//' | tr '\n' ' ')
+          fi
+          if [ -n "$NOVAS" ]; then LISTA="$LISTA $NOVAS"; fi
+          if [ -z "$LISTA" ]; then LISTA="BA"; fi
+          echo "Estados: $LISTA"
+          for uf in $LISTA; do
+            echo "== $uf"
+            UFS=$uf DIAS=$DIAS PAUSA=2 SAIDA="work/editais/editais-$uf.json" \
+              python3 scripts/editais/pncp_prospect.py || echo "falhou $uf"
+          done
+
+      - name: Juntar
+        run: python3 scripts/editais/juntar.py
+
+      - name: Ler os editais novos
+        env:
+          WORKERS: "8"
+        run: python3 scripts/editais/analisar_lote.py
+
+      - name: Gerar o painel
+        run: python3 scripts/editais/painel.py
+
+      - name: Publicar no GitHub Pages
+        run: |
+          cp artifacts/painel-editais.html index.html
+          mkdir -p painel
+          tar -czf painel/historico.tar.gz work/editais/editais-*.json \
+            work/editais/analise.json 2>/dev/null || true
+          git config user.name "TOPMIX Bot"
+          git config user.email "topmixcomercial2025@gmail.com"
+          git add index.html painel/historico.tar.gz
+          git commit -m "Atualiza painel $(date +%d/%m/%Y)" || echo "sem mudanças"
+          git push
+
+      - name: Resumo
+        run: |
+          python3 - <<'PY'
+          import json
+          d = json.load(open("work/editais/editais.json"))
+          a = json.load(open("work/editais/analise.json"))
+          ok = {k: v for k, v in a.items() if v.get("texto_ok")}
+          livres = sum(1 for v in ok.values() if not v["atestado"] and not v["balanco"]
+                       and not v["amostra"] and v["seguro_proposta"] is False)
+          print(f"{d['total']} editais, {len(ok)} PDFs lidos, {livres} sem exigência impeditiva")
+          PY
