@@ -114,6 +114,24 @@ footer{font-size:10.5px;color:#8a97a6;text-align:center;padding:12px 20px;line-h
  .pick{position:static}}
 </style></head>
 <body>
+<script>const ACESSO = {"ativo": false};</script>
+<div id="porteiro" style="display:none;position:fixed;inset:0;background:#0f2b46;z-index:9999;
+  align-items:center;justify-content:center;padding:20px">
+  <div style="background:#fff;border-radius:12px;padding:26px 24px;max-width:340px;width:100%;
+    text-align:center">
+    <div style="font-size:15px;font-weight:600;color:#0f2b46;margin-bottom:4px">
+      Painel de editais</div>
+    <div style="font-size:12px;color:#6b7a8d;margin-bottom:16px">TOPMIX COMERCIAL LTDA</div>
+    <input type="password" id="senha" placeholder="Código de acesso" autocomplete="current-password"
+      style="width:100%;padding:10px;border:1px solid #cfd8e3;border-radius:8px;font-size:14px;
+      text-align:center;margin-bottom:10px">
+    <button id="entrar" style="width:100%;padding:10px;border:none;background:#0b7a4b;color:#fff;
+      border-radius:8px;font-size:14px;font-weight:600;cursor:pointer;font-family:inherit">
+      Entrar</button>
+    <div id="erro" style="font-size:11.5px;color:#9b2020;margin-top:9px;min-height:16px"></div>
+  </div>
+</div>
+<div id="conteudo">
 <header>
 <h1>Painel de editais — TOPMIX COMERCIAL LTDA</h1>
 <p>PNCP · janela 28/12/2026 a 07/01/2027 · atualizado em 2026-12-28 12:34 · classificação por CNAE + leitura do edital</p>
@@ -656,5 +674,44 @@ $("#csv").onclick = () => {
 montarChips();
 trocarUF();
 atualizarBadge();
+</script>
+</div>
+<script>
+/* ---------------- porteiro (proteção por código) ---------------- */
+(async function(){
+  const caixa = document.getElementById("porteiro");
+  const conteudo = document.getElementById("conteudo");
+  if (!ACESSO || !ACESSO.ativo){
+    caixa.remove(); return;              // sem proteção configurada
+  }
+  const abrir = () => { conteudo.style.display = ""; caixa.style.display = "none"; };
+  const fechar = () => { conteudo.style.display = "none";
+                         caixa.style.display = "flex"; };
+  let salvo = null;
+  try { salvo = localStorage.getItem("topmix_acesso"); } catch(e){}
+  if (salvo === ACESSO.hash){ abrir(); return; }
+  fechar();
+
+  async function hashDe(txt){
+    const enc = new TextEncoder().encode(ACESSO.sal + "|" + txt);
+    const buf = await crypto.subtle.digest("SHA-256", enc);
+    return Array.from(new Uint8Array(buf)).map(b => b.toString(16).padStart(2,"0")).join("");
+  }
+  async function tentar(){
+    const txt = document.getElementById("senha").value;
+    const h = await hashDe(txt);
+    if (h === ACESSO.hash){
+      try { localStorage.setItem("topmix_acesso", h); } catch(e){}
+      abrir();
+    } else {
+      document.getElementById("erro").textContent = "Código incorreto.";
+      document.getElementById("senha").value = "";
+      document.getElementById("senha").focus();
+    }
+  }
+  document.getElementById("entrar").onclick = tentar;
+  document.getElementById("senha").onkeydown = e => { if (e.key === "Enter") tentar(); };
+  document.getElementById("senha").focus();
+})();
 </script>
 </body></html>
