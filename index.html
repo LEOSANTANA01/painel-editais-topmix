@@ -185,8 +185,10 @@ footer{font-size:10.5px;color:#8a97a6;text-align:center;padding:12px 20px;line-h
 <div id="view-selecionados" style="display:none">
   <main style="padding:16px 24px 60px">
     <div class="aviso" id="aviso-sel">
-      As seleções ficam salvas <b>neste navegador</b>. Para não perder ao trocar de máquina
-      ou limpar o navegador, use <b>Exportar seleções</b> e guarde o arquivo.
+      As seleções e as etapas ficam salvas <b>neste navegador</b>. Para não perder ao trocar
+      de máquina ou limpar o navegador, use <b>Exportar seleções</b> e guarde o arquivo.<br>
+      <b>A etapa é registrada por você</b>: o PNCP só sugere, porque o órgão nem sempre
+      publica o andamento da disputa.
     </div>
     <div class="card">
       <h2>Acompanhamento das disputas</h2>
@@ -215,9 +217,21 @@ const CHAVE_SEL = "topmix_selecionados_v1";
 let SEL = {};
 try { SEL = JSON.parse(localStorage.getItem(CHAVE_SEL) || "{}"); } catch(e) { SEL = {}; }
 function salvarSel(){ try { localStorage.setItem(CHAVE_SEL, JSON.stringify(SEL)); } catch(e){} }
+// normaliza registros antigos (sem etapa/resultado)
+Object.keys(SEL).forEach(id => {
+  const v = SEL[id] || {};
+  SEL[id] = {
+    quando: v.quando || new Date().toISOString().slice(0,10),
+    etapa: (typeof v.etapa === "number" ? v.etapa : null),   // MANUAL
+    resultado: v.resultado || "",                            // MANUAL
+    obs: v.obs || ""
+  };
+});
+
 function toggleSel(id){
   if (SEL[id]) delete SEL[id];
-  else SEL[id] = {quando: new Date().toISOString().slice(0,10), obs: ""};
+  else SEL[id] = {quando: new Date().toISOString().slice(0,10),
+                  etapa: null, resultado: "", obs: ""};
   salvarSel(); atualizarBadge();
   return !!SEL[id];
 }
@@ -271,13 +285,24 @@ async function buscarFase(r, tentativas = 3){
   return null;
 }
 
-function etapaAtual(r, fase){
+const RESULTADOS = ["", "Em disputa", "Vencida", "Perdida", "Desistimos",
+                    "Revogada", "Anulada", "Fracassada", "Deserta"];
+
+// Etapa MANUAL: só existe o que o operador registrou.
+function etapaAtual(r){
+  const v = SEL[r.id];
+  return (v && typeof v.etapa === "number") ? v.etapa : null;
+}
+
+// Sugestão do PNCP (não altera nada sozinha) — só para o operador confirmar.
+function sugestaoPNCP(r, fase){
+  if (!fase) return null;
+  if (fase.existe || /homologad/i.test(fase.situacao)) return 4;
+  if (/fracass|desert|revogad|anulad/i.test(fase.situacao)) return 3;
   const d = dias(r.enc);
-  if (fase && fase.existe) return 4;
-  if (fase && /homologad/i.test(fase.situacao)) return 4;
-  if (d !== null && d < 0) return (d >= -3 ? 3 : 2);
-  if (d !== null && d <= 3) return 2;
-  return 1;
+  if (d !== null && d < 0) return 2;
+  if (d !== null && d <= 3) return 1;
+  return 0;
 }
 
 function badgeFase(r, fase){
@@ -424,42 +449,71 @@ async function renderSelecionados(){
     return;
   }
   const itens = ids.map(id => ROWS.find(r => r.id === id)).filter(Boolean);
-  // busca as fases ao vivo, em série e com pausa, para não saturar o PNCP
+  // o PNCP é só CONSULTADO para sugerir; nada é gravado sem o operador confirmar
   for (const r of itens){
-    if (!(r.id in cacheFase)){
-      await buscarFase(r);
-      await espera(500);
-    }
+    if (!(r.id in cacheFase)){ await buscarFase(r); await espera(400); }
   }
-  const ordem = {4:0, 2:1, 3:2, 1:3};
+  const ordem = {4:0, 3:1, 2:2, 1:3, 0:4};
   itens.sort((a,b) => {
-    const ea = etapaAtual(a, cacheFase[a.id]), eb = etapaAtual(b, cacheFase[b.id]);
-    return (ordem[ea] ?? 9) - (ordem[eb] ?? 9) || dias(a.enc) - dias(b.enc);
+    const ea = etapaAtual(a), eb = etapaAtual(b);
+    return ((ea===null?9:ordem[ea]) - (eb===null?9:ordem[eb])) || dias(a.enc) - dias(b.enc);
   });
 
-  $("#painel-sel").innerHTML = `<table><thead><tr>
-    <th></th><th>Etapa</th><th>Fase no PNCP</th><th>Encerra</th><th>Objeto</th>
-    <th>Valor</th><th>Observação</th></tr></thead><tbody>` +
+  const semEtapa = itens.filter(r => etapaAtual(r) === null).length;
+
+  $("#painel-sel").innerHTML =
+    (semEtapa ? `<div class="aviso"><b>${semEtapa} edital(is) sem etapa registrada.</b>
+      A etapa é preenchida por você — o PNCP só sugere, porque o órgão nem sempre publica
+      o andamento. Clique em <b>Registrar etapa</b> para atualizar.</div>` : "") +
+    `<table><thead><tr>
+      <th></th><th>Etapa (manual)</th><th>Sugestão do PNCP</th><th>Resultado</th><th>Encerra</th>
+      <th>Objeto</th><th>Valor</th><th>Observação</th></tr></thead><tbody>` +
     itens.map(r => {
       const fase = cacheFase[r.id] || null;
-      const et = etapaAtual(r, fase);
+      const et = etapaAtual(r);
+      const sug = sugestaoPNCP(r, fase);
       const d = dias(r.enc);
       const cls = d!==null && d>=0 && d<=3 ? "hot" : "";
       const barras = ETAPAS.map((n,i) =>
-        `<span class="${i<et?'done':(i===et?'now':'')}" title="${n}"></span>`).join("");
+        `<span class="${et===null?'':(i<et?'done':(i===et?'now':''))}" title="${n}"></span>`).join("");
       const obs = (SEL[r.id].obs || "").replace(/"/g,"&quot;");
+      const res = SEL[r.id].resultado || "";
+      const etapaTxt = et === null
+        ? `<span style="color:#8a97a6;font-size:11.5px">não registrada</span>`
+        : `<div style="font-size:11.5px;font-weight:600;color:#0f2b46">${ETAPAS[et]}</div>`;
+      let sugest = `<span style="font-size:10.5px;color:#8a97a6">—</span>`;
+      if (fase){
+        const nome = fase.existe ? "Com resultado" : (fase.situacao || "—");
+        const cls2 = fase.existe || /homologad/i.test(nome) ? "f-homologado"
+                   : /revogad|anulad/i.test(nome) ? "f-revogado"
+                   : /suspens/i.test(nome) ? "f-suspenso"
+                   : /fracass/i.test(nome) ? "f-fracassado"
+                   : /desert/i.test(nome) ? "f-deserto" : "f-divulgado";
+        const pode = (et === null || (sug !== null && sug > et));
+        sugest = `<span class="fase ${cls2}">${nome}</span>` +
+          (pode ? `<div><button class="usar" data-id="${r.id}" data-et="${sug}"
+            style="margin-top:4px;font-size:9.5px;padding:2px 6px;border:1px solid #0b7a4b;
+            color:#0b7a4b;background:#fff;border-radius:4px;cursor:pointer">usar</button></div>` : "");
+      } else if (PUBLICADO){
+        sugest = `<span class="fase f-encerrado">indisponível</span>`;
+      }
       return `<tr data-id="${r.id}">
       <td><button class="star on" title="Remover da disputa">★</button></td>
-      <td style="min-width:110px">
-        <div style="font-size:11.5px;font-weight:600;color:#0f2b46">${ETAPAS[et]}</div>
-        <div class="etapas">${barras}</div></td>
-      <td>${badgeFase(r, fase)}</td>
+      <td style="min-width:120px">${etapaTxt}<div class="etapas">${barras}</div>
+        <button class="reg" data-id="${r.id}"
+          style="margin-top:5px;font-size:10px;padding:2px 7px;border:1px solid #cfd8e3;
+          background:#fff;border-radius:4px;cursor:pointer">Registrar etapa</button></td>
+      <td style="min-width:105px">${sugest}</td>
+      <td style="min-width:105px">
+        <select class="res" data-id="${r.id}" style="font-size:11px;padding:3px 5px">
+          ${RESULTADOS.map(x=>`<option value="${x}"${x===res?" selected":""}>${x||"—"}</option>`).join("")}
+        </select></td>
       <td class="d ${cls}">${d<0?"encerrado":d+"d"}<small>${r.enc?r.enc.split("-").reverse().join("/"):"—"}</small></td>
-      <td><a class="obj" href="${r.link}" target="_blank" rel="noopener">${r.obj.slice(0,180)}</a>
+      <td><a class="obj" href="${r.link}" target="_blank" rel="noopener">${r.obj.slice(0,160)}</a>
         <div class="meta">${r.org} · ${r.mun}/${r.uf} · ${r.mod}</div></td>
       <td class="v">${brl(r.val)}</td>
-      <td style="min-width:150px"><input type="text" class="obs" value="${obs}"
-        placeholder="anotação" data-id="${r.id}"></td></tr>`;
+      <td style="min-width:140px"><input type="text" class="obs" value="${obs}"
+        placeholder="anotação" data-id="${r.id}" style="font-size:11px"></td></tr>`;
     }).join("") + "</tbody></table>";
 
   document.querySelectorAll("#painel-sel .star").forEach(b => {
@@ -474,6 +528,68 @@ async function renderSelecionados(){
       if (SEL[id]) { SEL[id].obs = inp.value; salvarSel(); }
     };
   });
+  document.querySelectorAll("#painel-sel .res").forEach(sel => {
+    sel.onchange = () => {
+      const id = sel.dataset.id;
+      if (SEL[id]) { SEL[id].resultado = sel.value; salvarSel(); }
+    };
+  });
+  document.querySelectorAll("#painel-sel .usar").forEach(b => {
+    b.onclick = (ev) => {
+      const id = b.dataset.id, et = +b.dataset.et;
+      if (SEL[id]) { SEL[id].etapa = et; salvarSel(); renderSelecionados(); }
+    };
+  });
+  document.querySelectorAll("#painel-sel .reg").forEach(b => {
+    b.onclick = (ev) => abrirEtapa(ev.target.closest("tr").dataset.id);
+  });
+}
+
+/* ---------------- registrar etapa (manual) ---------------- */
+function abrirEtapa(id){
+  const r = ROWS.find(x => x.id === id);
+  if (!r) return;
+  const atual = SEL[id] && typeof SEL[id].etapa === "number" ? SEL[id].etapa : null;
+  const opcoes = ETAPAS.map((n,i) =>
+    `<label style="display:flex;align-items:center;gap:8px;padding:7px 9px;border:1px solid ${
+      i===atual ? "#0b7a4b" : "#dfe4ea"};border-radius:7px;margin-bottom:6px;cursor:pointer;
+      background:${i===atual ? "#f2fbf6" : "#fff"}">
+      <input type="radio" name="et" value="${i}" ${i===atual?"checked":""}>
+      <span><b>${i+1}. ${n}</b></span>
+    </label>`).join("");
+  const sug = cacheFase[id] ? sugestaoPNCP(r, cacheFase[id]) : null;
+  const doc = document.createElement("div");
+  doc.style.cssText = `position:fixed;inset:0;background:rgba(15,32,56,.55);z-index:999;
+    display:flex;align-items:center;justify-content:center;padding:20px`;
+  doc.innerHTML = `<div style="background:#fff;border-radius:12px;max-width:430px;width:100%;
+    padding:20px 22px;max-height:88vh;overflow-y:auto">
+    <h3 style="margin:0 0 4px;font-size:15px;color:#0f2b46">Registrar etapa</h3>
+    <div style="font-size:11.5px;color:#6b7a8d;margin-bottom:14px">${r.obj.slice(0,130)}…</div>
+    ${opcoes}
+    <label style="display:flex;align-items:center;gap:7px;font-size:12px;color:#5b6a7d;
+      margin:10px 0 14px;cursor:pointer">
+      <input type="checkbox" id="limparetapa"> apagar a etapa registrada</label>
+    ${sug!==null ? `<div class="aviso" style="margin-bottom:12px;font-size:11px">
+      O PNCP sugere a etapa <b>${ETAPAS[sug]}</b> para este edital.</div>` : ""}
+    <div style="display:flex;gap:8px">
+      <button id="cancelar" style="flex:1;padding:9px;border:1px solid #cfd8e3;background:#fff;
+        border-radius:7px;cursor:pointer;font-family:inherit">Cancelar</button>
+      <button id="salvar-et" style="flex:1;padding:9px;border:none;background:#0b7a4b;color:#fff;
+        border-radius:7px;cursor:pointer;font-family:inherit;font-weight:600">Salvar</button>
+    </div></div>`;
+  document.body.appendChild(doc);
+  doc.querySelector("#cancelar").onclick = () => doc.remove();
+  doc.onclick = (e) => { if (e.target === doc) doc.remove(); };
+  doc.querySelector("#salvar-et").onclick = () => {
+    const apagar = doc.querySelector("#limparetapa").checked;
+    const escolhido = doc.querySelector('input[name="et"]:checked');
+    if (SEL[id]){
+      SEL[id].etapa = apagar ? null : (escolhido ? +escolhido.value : null);
+      salvarSel();
+    }
+    doc.remove();
+    renderSelecionados();
+  };
 }
 
 /* ---------------- abas, exportar, importar ---------------- */
@@ -525,7 +641,8 @@ $("#csv").onclick = () => {
   const esc = s => '"' + String(s==null?"":s).replace(/"/g,'""') + '"';
   const nome = v => v===1 ? "sim" : (v===0 ? "nao" : (v===null ? "conferir" : "?"));
   const head = ["Encerramento","UF","Municipio","Orgao","Objeto","Segmento","Modalidade",
-    "SRP","Valor","Atestado","Balanco","Seguro","Amostra","Prazo_dias","Selecionado","Link"];
+    "SRP","Valor","Atestado","Balanco","Seguro","Amostra","Prazo_dias","Selecionado",
+    "Etapa_manual","Resultado","Observacao","Link"];
   const lin = [head.join(";")].concat(filtrados().map(r=>[
     r.enc,r.uf,r.mun,r.org,r.obj,r.seg,r.mod,r.srp?"sim":"nao",r.val,
     nome(r.ate),nome(r.bal),nome(r.seguro),nome(r.amo),
