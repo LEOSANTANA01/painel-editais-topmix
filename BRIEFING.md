@@ -41,8 +41,8 @@ e um campo de observação.
 As seleções ficam salvas **no navegador**. Use **Exportar seleções** para gerar um
 `.json` de backup e **Importar seleções** para recuperá-lo em outro computador.
 
-### 3. Acompanhamento da disputa
-Para cada edital selecionado o painel mostra a etapa:
+### 3. Acompanhamento da disputa (etapa registrada à mão)
+Para cada edital selecionado você **registra a etapa** em que a disputa está:
 
 1. Publicado
 2. Propostas
@@ -50,8 +50,13 @@ Para cada edital selecionado o painel mostra a etapa:
 4. Julgamento
 5. Homologado
 
-A fase é consultada **ao vivo no PNCP** quando o painel é aberto pelo link publicado.
-No arquivo local (sem internet) aparece o estado da última coleta.
+Clique em **Registrar etapa** na linha do edital e escolha. Também dá para registrar o
+**resultado** (Em disputa, Vencida, Perdida, Desistimos, Revogada, Anulada, Fracassada,
+Deserta) e uma **observação** livre.
+
+O PNCP é consultado apenas para **sugerir** a etapa, com um botão *usar*. O órgão
+frequentemente não publica o andamento, então nada é preenchido automaticamente — a
+palavra final é sua.
 
 ### 4. Atualizar a pesquisa
 O botão **↻ Atualizar a pesquisa** abre a página do GitHub Actions onde a coleta roda.
